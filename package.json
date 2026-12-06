@@ -9,13 +9,19 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "db:local": "wrangler d1 migrations apply dtf-report-db --local",
-    "db:remote": "wrangler d1 migrations apply dtf-report-db --remote"
+    "db:remote": "wrangler d1 migrations apply dtf-report-db --remote",
+    "test:unit": "vitest run tests/domain.test.ts tests/regressions.test.ts",
+    "test:integration": "vitest run tests/worker.test.ts"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261119.1",
     "@types/node": "^22.20.7",
+    "miniflare": "^5.20261201.0-beta",
     "typescript": "^5.7.3",
-    "vitest": "^2.1.9",
-    "wrangler": "^4.0.0"
+    "vitest": "^5.1.2",
+    "wrangler": "^4.171.0"
+  },
+  "engines": {
+    "node": "^22.13.0 || ^24.0.0 || >=26.0.0"
   }
 }
