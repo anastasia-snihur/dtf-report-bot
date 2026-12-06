@@ -1,62 +1,150 @@
 # DTF Report Bot
 
-Independent TypeScript Telegram bot built with Cloudflare Workers, D1 and Cron Triggers. This project does not modify DTF Plan Bot.
+Незалежний Telegram-бот для відстеження DTF-замовлень. Він приймає оновлення з «ЦИФРА DTF» і публікує звіти в «ДЕТАЛІ DTF». Для нього потрібні власні Telegram-бот, Worker і D1.
 
-## GitHub Codespaces
+- Одне повідомлення з номером `Z0000` — одне замовлення. Підтримано текст і підписи до фото. Опис починається після номера.
+- Дедлайн — п’ятий наступний робочий день за часом Києва. День публікації, субота й неділя виключені з підрахунку. Державні свята окремо не враховуються.
+- 🔥 від службового акаунта означає «Плівку надруковано». ❤️ означає «Виконано» й має пріоритет. Зняття реакції змінює статус за поточним набором реакцій.
+- Автозвіт починається о 16:50 за Києвом у будні. `/report` публікує новий звіт у «ДЕТАЛІ DTF», а `/status` показує діагностику в чаті виклику. Команди доступні членам хоча б однієї робочої групи в обох групах і в приватному чаті з ботом.
+- Звіт містить активні замовлення, клікабельні номери й дедлайни. Прострочені замовлення йдуть першими в кожному розділі. Довгі звіти поділено на пронумеровані повідомлення.
 
-1. Open branch `feat/dtf-report-worker` in Codespaces.
-2. Run `npm ci`, `npm test`, `npm run typecheck`.
-3. Create a **new** bot with @BotFather.
-4. Run `npx wrangler login`.
-5. Run `npx wrangler d1 create dtf-report-db` and copy the returned ID into `wrangler.toml`.
-6. Run `npm run db:local` for local D1, or `npm run db:remote` for production.
-7. Run `npx wrangler secret put TELEGRAM_BOT_TOKEN` and `npx wrangler secret put TELEGRAM_WEBHOOK_SECRET`.
-8. Set `SOURCE_CHAT_ID` and `REPORT_CHAT_ID` in Worker environment variables.
-9. Run `npm run deploy`.
+## Структура та збереження даних
 
-Use `.dev.vars` for local secrets (ignored by git). The source bot must be administrator in DTF for reaction updates and must receive ordinary group messages. The report bot needs posting permission in «Деталі DTF».
+| Шлях | Призначення |
+| --- | --- |
+| `src/index.ts` | HTTP webhook, перевірка секрету та обробник Cron |
+| `src/telegram.ts` | Клієнт Bot API, конфігурація, валідація та перевірка членства |
+| `src/storage.ts` | D1, порядок оновлень, реакції, діагностика і знімок для звіту |
+| `src/commands.ts` | Команди, стан webhook і резервування ручного звіту |
+| `src/delivery.ts` | Публікація частин, обмежені повтори та журнал `report_runs` |
+| `src/domain.ts` | Бізнес-правила, робочі дні та HTML звіту |
+| `migrations/`, `tests/` | Схема D1, модульні тести й інтеграційні тести з Miniflare |
+| `scripts/telegram.mjs` | Отримання ID, реєстрація команд і керована початкова активація webhook |
+| `.github/workflows/ci.yml` | Встановлення, перевірки, міграції, пробна збірка та аудит залежностей |
 
-## Configure Telegram webhook
+Оновлення замовлення, його реакцій і запис про приймання фіксуються разом у транзакційному D1 batch. Для порядку змін бот використовує час події, а в межах секунди — `update_id`. Це дозволяє прийняти нову послідовність ідентифікаторів після тривалої паузи. Раннє редагування зберігається до отримання оригіналу, а рання реакція — до створення замовлення. Редагування наявного замовлення зберігає первинний час, дедлайн і реакції.
 
-Set `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET` and `WORKER_URL` in your terminal first:
+Ручний та автоматичний звіти мають збережений знімок повідомлень і журнал підтверджених `message_id`. Повторна доставка однієї команди може продовжити той самий звіт. Зарезервовані частини з невизначеним результатом залишаються для перевірки оператором. [D1 Database API](https://developers.cloudflare.com/d1/worker-api/d1-database/) · [Telegram Bot API](https://core.telegram.org/bots/api)
 
-```bash
-curl -sS "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/setWebhook" -H 'Content-Type: application/json' -d "{\"url\":\"${WORKER_URL}/webhook\",\"secret_token\":\"${TELEGRAM_WEBHOOK_SECRET}\",\"allowed_updates\":[\"message\",\"edited_message\",\"message_reaction\"]}"
-curl -sS "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/setMyCommands" -H 'Content-Type: application/json' -d '{"commands":[{"command":"report","description":"Publish unfinished orders report"},{"command":"status","description":"Show bot diagnostics"}]}'
-```
+## Локальний запуск
 
-An automatic report starts only at **16:50 Europe/Kyiv on weekdays**. If a report has already sent its first part and Telegram explicitly rejects a later part with a retryable error, the Worker retries only that unsent part, up to two retries per part, until 17:30 Kyiv time. It honors Telegram’s rate-limit delay. Already sent parts are not repeated, and a missed report is never started late or carried over to the next day.
-
-If Telegram's response is missing or ambiguous, the bot does not automatically resend. Check the report chat and `/status` before using `/report` to generate a fresh report. A duplicate delivery of the same manual webhook cannot create a second report.
-
-## Known limitations
-
-Telegram Bot API cannot retrieve arbitrary old messages or reactions. Only updates received after activation are tracked. Network failures after Telegram accepts a message can leave an uncertain send state. Verify actual Telegram reaction behavior and Cloudflare Cron execution in staging before production.
-
-**Status: integration tests run locally with simulated Telegram responses. A live Telegram and Cloudflare staging check is still required.**
-
-## Verify before rollout
-
-Run the following with Node.js 22.13+:
+Потрібні Node.js 22.13+ у гілці 22, npm і Bash. У десктопному VS Code відкрийте клон репозиторію та його термінал. У Windows підійде WSL або Git Bash. У GitHub Codespaces відкрийте гілку `feat/dtf-report-worker` і дочекайтеся завершення `npm ci` в devcontainer. Порт 8787 уже вказано для переадресації.
 
 ```bash
 npm ci
 npm run typecheck
-npm test
+npm run test:unit
+npm run test:integration
+npm audit
 npm run db:local
+npm run deploy -- --dry-run --outdir .wrangler/dry-run
 ```
 
-CI tests use a local SQLite database with the actual D1 migrations and fake
-Telegram responses. For a staging smoke test, use a **separate Report Bot
-token, test groups and test D1 database**. Give the bot administrator access in
-both groups so Telegram can reliably verify group membership. Post a message
-and photo caption with order numbers, add 🔥 and ❤️ from two accounts, remove
-one reaction, and edit an order. Check `/status`, run `/report` from each group
-and from a direct message, and confirm that completed orders are excluded
-and the report lands only in the configured report group. Check the scheduled
-report on a weekday. Do not reuse the DTF Plan Bot token or webhook.
+`npm test` запускає весь набір. Інтеграційні тести застосовують SQL-міграції до локальної D1 у Miniflare й підміняють Telegram API. `npm run db:local` створює окремий стан Wrangler у `.wrangler/` та застосовує міграції до нього.
 
-When upgrading an already deployed Report Bot, apply migration 0002 first.
-Existing orders remain intact, but Telegram does not supply historical
-per-person reactions (or a reliable way to reconstruct them). Verify old
-orders manually if they predate this migration.
+```bash
+cp -n .env.example .dev.vars
+npm run dev -- --port 8787
+```
+
+В іншому терміналі виконайте локальну перевірку з ідентифікаторами та секретом із шаблону `.env.example`.
+
+```bash
+node -e 'console.log(JSON.stringify({update_id:1,message:{chat:{id:-1001111111111,type:"supergroup"},message_id:1,date:Math.floor(Date.now()/1000),text:"Z5801 Замовлення для перевірки"}}))' |
+  curl -fsS -X POST http://127.0.0.1:8787/webhook \
+    -H 'Content-Type: application/json' \
+    -H 'X-Telegram-Bot-Api-Secret-Token: REPLACE_ME' --data-binary @-
+
+npx wrangler d1 execute DB --local \
+  --command 'SELECT order_number, description, deadline FROM orders'
+```
+
+## Розгортання в Cloudflare та Telegram
+
+Спочатку пройдіть процедуру в staging із двома тестовими групами й окремими ресурсами. Для виробничого запуску повторіть її з новим виробничим Report Bot, окремою D1, виробничим Worker і затвердженими групами. Для Cron потрібен Worker з доступом на запис у групу звітів.
+
+### 1. Створіть Report Bot і визначте ID
+
+У [BotFather](https://t.me/BotFather) виконайте `/newbot`, задайте новий username і збережіть токен. Додайте бота адміністратором у дві групи. Це потрібно для отримання `message_reaction` у джерелі й гарантованої перевірки `getChatMember` для інших користувачів в обох групах. У групі звітів бот має мати можливість надсилати повідомлення. Група джерела має бути супергрупою з ID `-100…`, щоб посилання на замовлення працювали через `t.me/c/`.
+
+Створіть локальні файли з обмеженими правами.
+
+```bash
+umask 077
+cp -n .env.example .dev.vars.release
+node -e 'console.log(require("node:crypto").randomBytes(32).toString("base64url"))'
+cat > .env.telegram <<'VARS'
+DTF_BOT_USERNAME=
+DTF_WORKER_URL=
+VARS
+```
+
+Вставте токен і згенерований секрет у `.dev.vars.release`, а username Report Bot — у `.env.telegram`. У групі джерела надішліть окреме повідомлення `DTF_REPORT_SOURCE`, у групі звітів — `DTF_REPORT_DEST`. З акаунта, який ставитиме службові реакції, відкрийте приватний чат з ботом, натисніть «Старт» і надішліть `DTF_REPORT_OPERATOR`.
+
+```bash
+node --env-file=.dev.vars.release --env-file=.env.telegram scripts/telegram.mjs ids
+```
+
+Перенесіть виведені `SOURCE_CHAT_ID`, `REPORT_CHAT_ID` та `REACTION_USER_ID` у `.dev.vars.release`. Команда `ids` призначена для нового бота перед встановленням webhook. Вона виводить лише ID з трьох міток.
+
+### 2. Створіть D1, застосуйте міграції та розгорніть Worker
+
+```bash
+npx wrangler login
+npx wrangler whoami
+npx wrangler d1 create dtf-report-db-staging
+cp -n wrangler.toml .wrangler-release.toml
+```
+
+У `.wrangler-release.toml` задайте назву Worker `dtf-report-bot-staging`, `database_name = "dtf-report-db-staging"` і вставте отриманий `database_id`. Залиште D1 binding `DB`. Для виробництва використайте `dtf-report-bot` і `dtf-report-db` та їхню окрему конфігурацію. У Codespaces можна використати Cloudflare API-токен у секретах Codespaces як `CLOUDFLARE_API_TOKEN`, якщо OAuth-перенаправлення Wrangler недоступне. Токену потрібні права запису Worker і D1 відповідного облікового запису.
+
+```bash
+npx wrangler d1 migrations apply DB --remote --config .wrangler-release.toml
+npx wrangler d1 migrations list DB --remote --config .wrangler-release.toml
+date -u +%s
+```
+
+У `.dev.vars.release` запишіть надрукований Unix-час у `TRACK_ORDERS_FROM`. Збережіть це стартове значення для подальших оновлень цього середовища. Реєстрація webhook нижче очищає стару чергу, а створення нового замовлення потребує отримання початкового повідомлення. Відкладіть початок публікації робочих замовлень до успішної перевірки webhook.
+
+```bash
+npm run deploy -- --config .wrangler-release.toml --secrets-file .dev.vars.release
+```
+
+Wrangler завантажить значення з `.dev.vars.release` як Cloudflare Secrets. Для ротації окремого секрету після розгортання можна використати `npx wrangler secret put TELEGRAM_BOT_TOKEN --config .wrangler-release.toml`. Синхронно оновлюйте секрет webhook у Cloudflare і Telegram, якщо ротуватимете саме його. Файли `.dev.vars*`, `.env.telegram` та `.wrangler-release.toml` виключені з Git.
+
+### 3. Зареєструйте команди й активуйте webhook
+
+Скопіюйте HTTPS-адресу розгорнутого Worker у `DTF_WORKER_URL` у `.env.telegram`. Для виробничого середовища виконуйте `activate` після підтвердження запуску. Скрипт перевіряє очікуваний username і відмовляється повторно активувати вже налаштований webhook. Початкова активація встановлює `drop_pending_updates: true` та явний список `message`, `edited_message`, `message_reaction`.
+
+```bash
+node --env-file=.dev.vars.release --env-file=.env.telegram scripts/telegram.mjs commands
+node --env-file=.dev.vars.release --env-file=.env.telegram scripts/telegram.mjs activate
+node --env-file=.dev.vars.release --env-file=.env.telegram scripts/telegram.mjs info
+```
+
+Для оновлення чинного Report Bot спочатку зробіть резервну копію D1, застосуйте всі нові міграції та оновіть Worker із його поточними налаштуваннями. Початкову активацію з очищенням черги пропустіть. Якщо потрібно змінити URL або секрет на наявному webhook, у `setWebhook` використайте `drop_pending_updates: false` і той самий список типів. [Telegram setWebhook](https://core.telegram.org/bots/api#setwebhook) · [Міграції D1](https://developers.cloudflare.com/d1/reference/migrations/)
+
+### 4. Перевірте в тестових Telegram-групах
+
+1. Опублікуйте текстове `Z5801 Тестовий друк` і фото з підписом `Z5827 Тест підпису`. Викличте `/report` у джерелі. Перевірте підтвердження в джерелі, один звіт у групі звітів, обидва клікабельні номери та дедлайни.
+2. Змініть номер і опис одного замовлення. Перевірте, що дедлайн і стан реакцій збережено. Видаліть номер і перевірте попередження в `/status` та наступному звіті. Поверніть номер і перевірте, що попередження зникло.
+3. Зі службового акаунта поставте 🔥, потім ❤️. Перевірте переміщення в розділ «Плівку надруковано» та виключення зі звіту після ❤️. Зніміть реакції та перевірте повернення замовлення. Реакції стороннього акаунта не повинні впливати на статус.
+4. Перевірте обидві команди у двох групах і приватному чаті. У групі звітів для `/report` достатньо самого звіту. У приватному чаті стороннього користувача перевірте відмову в доступі.
+5. Дочекайтеся буднього дня о 16:50 за Києвом. Перевірте один автозвіт у «ДЕТАЛІ DTF», його стан у `/status` і час останньої успішної публікації.
+
+## Діагностика та обмеження
+
+| Симптом | Що перевірити |
+| --- | --- |
+| Webhook відсутній або вказує на інший endpoint | Запустіть `info` з файлом відповідного середовища. Звірте Worker, шлях `/webhook` і Cloudflare Secret `TELEGRAM_WEBHOOK_SECRET`. |
+| Нові замовлення відсутні | Звірте `SOURCE_CHAT_ID`, час `TRACK_ORDERS_FROM`, формат номера, права адміністратора і чергу Telegram. Дописи до активації й історія групи не імпортуються. |
+| Реакція не змінює стан | Звірте `REACTION_USER_ID`, адміністрування групи та `allowed_updates`. Службові реакції мають надходити від конкретного користувача. Анонімні й агреговані події не дають надійної прив’язки до нього. |
+| Бот відмовляє в доступі | Перевірте членство виконавця хоча б в одній робочій групі й права бота адміністратора в обох групах. Анонімний адміністратор може викликати команду з особистого акаунта. |
+| Ручний чи автоматичний звіт надійшов частково | Перегляньте `/status` і групу звітів. `report_runs.message_ids` містить лише підтверджені ID. Нова команда створює окремий звіт. |
+| Старі статуси після оновлення відрізняються від фактичних | Перевірте реакції старих замовлень вручну та за потреби змініть або повторно поставте їх зі службового акаунта. Перша нова персональна подія замінює успадкований стан цього замовлення. |
+
+Cron на 13:50 та 14:50 UTC перевіряє запланований і фактичний київський час. Додатковий тригер може продовжити звіт, перша частина якого вже підтверджена. Явну відмову Telegram з HTTP 429 можна повторити до двох разів після `retry_after`, до 17:30 того ж дня. Ручний звіт може продовжитися під час повторної доставки того самого webhook у межах 15 хвилин. Після мережевої помилки, HTTP 5xx або переривання з невизначеним результатом перевірте чат вручну. Telegram Bot API не надає ідемпотентного ключа для `sendMessage`. [Telegram sendMessage](https://core.telegram.org/bots/api#sendmessage)
+
+Якщо опис фізично не вміщується, звіт показує безпечний префікс із позначкою `…` і посилання на повне повідомлення. Telegram зберігає невидані оновлення обмежений час і не дає боту повністю відновити історію повідомлень та реакцій. Попередження у звіті спирається на зафіксовану невдалу обробку даних або видалений номер. Перебій, під час якого оновлення взагалі не досягли Worker або D1 була повністю недоступна, може потребувати ручної звірки. [Telegram Update](https://core.telegram.org/bots/api#update)
+
+Фактичні результати та стан виробничої перевірки наведено в [STATUS.md](STATUS.md).

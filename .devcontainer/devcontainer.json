@@ -1,7 +1,7 @@
 {
   "name": "DTF Report Bot",
   "image": "mcr.microsoft.com/devcontainers/typescript-node:22",
-  "postCreateCommand": "npm install",
+  "postCreateCommand": "npm ci",
   "forwardPorts": [
     8787
   ]
